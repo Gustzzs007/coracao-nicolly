@@ -15,7 +15,9 @@
 (function(){
 "use strict";
 var canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
-var W=0,H=0,DPR=1,cells=[],nameCells=[],embers=[],bursts=[];
+var W=0,H=0,DPR=1,cells=[],nameCells=[],duoCells=[],embers=[],bursts=[],floaters=[];
+var splitStart=-1, dragSide=-1, msgStart=-1, envStart=-1;
+var dragOff=[{x:0,y:0},{x:0,y:0}], dragTarget=[{x:0,y:0},{x:0,y:0}];
 var start=performance.now(), pausedAt=0, pauseTotal=0;
 
 // 5x7 pixel font for NICOLLY
@@ -60,7 +62,7 @@ function onInfinity(x,y){
 }
 
 function build(){
-  cells=[];nameCells=[];
+  cells=[];nameCells=[];duoCells=[];
   var heartW=Math.min(W*0.92, H*0.62);
   var cell=Math.max(7, heartW/54);
   var cols=Math.floor(heartW/cell), rows=Math.floor(heartW*0.92/cell);
@@ -85,6 +87,42 @@ function build(){
                    : GLYPHS[Math.min(GLYPHS.length-1, Math.floor((edge?0:dist*3.2)+rand(seed)*2.4))],
         size: cell*(inf?1.25:(edge?1.15:1.0))
       });
+    }
+  }
+  // second scene: two smaller hearts side by side, like the other reel
+  var duoW=Math.min(W*0.46,H*0.36);
+  var dcell=Math.max(6,duoW/34);
+  var dcols=Math.floor(duoW/dcell), drows=Math.floor(duoW*0.92/dcell);
+  for(var side=0;side<2;side++){
+    var dcx=W/2+(side?1:-1)*W*0.245, dcy=H*0.39;
+    for(var dr=0;dr<drows;dr++){
+      for(var dc=0;dc<dcols;dc++){
+        var dnx=(dc/(dcols-1))*2-1;
+        var dny=1-(dr/(drows-1))*1.85;
+        if(!insideHeart(dnx,dny))continue;
+        var dedge=!insideHeart(dnx+2/dcols,dny)||!insideHeart(dnx-2/dcols,dny)||
+                  !insideHeart(dnx,dny+2/drows)||!insideHeart(dnx,dny-2/drows);
+        var dseed=side*7919+dr*131+dc*17;
+        var ddist=Math.sqrt(dnx*dnx+(dny-0.02)*(dny-0.02));
+        duoCells.push({
+          x:dcx+dnx*duoW/2, y:dcy-dny*duoW/2, cx:dcx, cy:dcy,
+          nx:dnx, ny:dny, side:side, edge:dedge, seed:dseed,
+          reveal:8.7+side*0.35+ddist*1.1+rand(dseed)*0.3,
+          glyph:GLYPHS[Math.min(GLYPHS.length-1,Math.floor((dedge?0:ddist*3.2)+rand(dseed)*2.4))],
+          size:dcell*(dedge?1.15:1.0)
+        });
+      }
+    }
+  }
+  // match each half of the big heart to cells of its own small heart,
+  // so the split morphs into two complete hearts
+  for(var ms=0;ms<2;ms++){
+    var targets=duoCells.filter(function(d){return d.side===ms;})
+      .sort(function(a,b){return (b.ny-a.ny)||(a.nx-b.nx);});
+    var halves=cells.filter(function(c){return (c.nx<0?0:1)===ms;})
+      .sort(function(a,b){return (b.ny-a.ny)||(a.nx-b.nx);});
+    for(var mi=0;mi<halves.length;mi++){
+      halves[mi].duo=targets[Math.floor(mi/halves.length*targets.length)];
     }
   }
   // name cells
@@ -137,13 +175,41 @@ function spawnEmber(cx,cy,spread){
     s:1+Math.random()*2.2});
 }
 
-canvas.addEventListener('pointerdown',function(e){
-  for(var i=0;i<26;i++){
+function nowT(){return (performance.now()-start-pauseTotal)/1000;}
+function burstAt(x,y,n){
+  for(var i=0;i<n;i++){
     var a=Math.random()*Math.PI*2, sp=40+Math.random()*150;
-    bursts.push({x:e.clientX,y:e.clientY,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp-30,
-      life:0,max:0.7+Math.random()*0.7,g:Math.random()>0.6?"♥":"*"});
+    bursts.push({x:x,y:y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp-30,
+      life:0,max:0.7+Math.random()*0.7,g:Math.random()>0.5?"♥":"*"});
+  }
+}
+canvas.addEventListener('pointerdown',function(e){
+  var t=nowT();
+  if(splitStart<0 && t>4.8){
+    splitStart=t;
+    burstAt(W/2,H*0.40,42);
+  }else if(splitStart>=0 && t-splitStart>2.4 && msgStart<0 && e.clientY>H*0.50){
+    msgStart=t;
+    burstAt(W/2,H*0.60,36);
+  }else if(splitStart>=0 && t-splitStart>2.4){
+    dragSide=e.clientX<W/2?0:1;
+    burstAt(e.clientX,e.clientY,14);
+  }else{
+    burstAt(e.clientX,e.clientY,26);
   }
 });
+canvas.addEventListener('pointermove',function(e){
+  if(dragSide<0)return;
+  var bcx=W/2+(dragSide?1:-1)*W*0.245, bcy=H*0.39;
+  dragTarget[dragSide].x=Math.max(-80,Math.min(80,e.clientX-bcx));
+  dragTarget[dragSide].y=Math.max(-60,Math.min(60,e.clientY-bcy));
+});
+function endDrag(){
+  if(dragSide>=0){dragTarget[dragSide].x=0;dragTarget[dragSide].y=0;}
+  dragSide=-1;
+}
+canvas.addEventListener('pointerup',endDrag);
+canvas.addEventListener('pointercancel',endDrag);
 document.addEventListener('visibilitychange',function(){
   if(document.hidden)pausedAt=performance.now();
   else if(pausedAt){pauseTotal+=performance.now()-pausedAt;pausedAt=0;}
@@ -158,6 +224,15 @@ function frame(now){
   var heartW=Math.min(W*0.92,H*0.62), cx=W/2, cy=H*0.40;
   var pulse=t>3.6?beat(t-3.6):0;
   var scale=1+pulse*0.045;
+  // if she does not touch it, the heart splits on its own after a while
+  if(splitStart<0 && t>13)splitStart=t;
+  var sRaw=splitStart<0?0:Math.min(1,(t-splitStart)/2.4);
+  var sp=sRaw<0.5?2*sRaw*sRaw:1-Math.pow(-2*sRaw+2,2)/2; // ease in-out
+  if(sp>=1 && envStart<0)envStart=t;
+  for(var ds=0;ds<2;ds++){
+    dragOff[ds].x+=(dragTarget[ds].x-dragOff[ds].x)*0.12;
+    dragOff[ds].y+=(dragTarget[ds].y-dragOff[ds].y)*0.12;
+  }
 
   // soft glow behind heart
   if(t>1.6){
@@ -176,21 +251,66 @@ function frame(now){
     ctx.beginPath();ctx.arc(cx,cy,heartW*(0.42+p*0.30),0,Math.PI*2);ctx.stroke();
   }
 
-  // heart cells
+  // heart cells; on split each half morphs into its own smaller heart
   ctx.textAlign="center"; ctx.textBaseline="middle";
+  var duoW=Math.min(W*0.46,H*0.36);
   for(var i=0;i<cells.length;i++){
     var c=cells[i];
     if(t<c.reveal)continue;
     var born=Math.min(1,(t-c.reveal)*5);
+    var side=c.nx<0?0:1;
     var x=cx+(c.x-cx)*scale, y=cy+(c.y-cy)*scale;
-    ctx.font="bold "+(c.size*scale)+"px ui-monospace,Menlo,Consolas,monospace";
-    ctx.fillStyle=c.inf?"rgba(255,236,200,"+(0.95*born)+")":colorFor(c.ny,c.seed,(c.edge?1.15:0.92)*born*(1+pulse*0.25));
+    var size=c.size*scale;
+    if(sp>0){
+      var tcx=W/2+(side?1:-1)*W*0.245+dragOff[side].x;
+      var tcy=H*0.39+dragOff[side].y+Math.sin(t*1.6+side*Math.PI)*4*sp;
+      var dpulse=beat(t+(side?0.18:0));
+      var dscale=(1+dpulse*0.05);
+      var tx=tcx+(c.duo.x-c.duo.cx)*dscale, ty=tcy+(c.duo.y-c.duo.cy)*dscale;
+      var arc=Math.sin(sp*Math.PI);
+      x=x+(tx-x)*sp+(side?1:-1)*arc*16;
+      y=y+(ty-y)*sp-arc*22;
+      size=size*(1-sp)+c.size*0.55*dscale*sp;
+    }
+    ctx.font="bold "+size+"px ui-monospace,Menlo,Consolas,monospace";
+    if(c.inf && sp<0.6){
+      ctx.fillStyle="rgba(255,236,200,"+(0.95*born*(1-sp/0.6))+")";
+    }else if(sp>0){
+      var tt2=Math.max(0,Math.min(1,(c.ny+0.85)/1.85));
+      var flick2=0.85+0.3*Math.sin(now/90+c.seed);
+      var rr,gg3,bb;
+      if(side===0){
+        if(tt2<0.5){rr=200+110*tt2;gg3=18+90*tt2;bb=28;}
+        else{rr=255;gg3=63+150*(tt2-0.5)*2;bb=28+170*(tt2-0.5)*2;}
+      }else{
+        rr=150+105*tt2; gg3=45+75*tt2; bb=205+50*(1-tt2);
+      }
+      var dm2=(c.edge?1.15:0.95)*flick2*(1+pulse*0.25);
+      ctx.fillStyle="rgba("+Math.min(255,rr*dm2|0)+","+Math.min(255,gg3*dm2|0)+","+Math.min(255,bb*dm2|0)+","+born+")";
+    }else{
+      ctx.fillStyle=colorFor(c.ny,c.seed,(c.edge?1.15:0.92)*born*(1+pulse*0.25));
+    }
     ctx.fillText(c.glyph,x,y);
+  }
+
+  // glowing crack down the middle as the split begins
+  if(splitStart>=0 && sRaw<0.4){
+    var ca=Math.sin(Math.PI*sRaw/0.4);
+    ctx.strokeStyle="rgba(255,240,210,"+(0.95*ca)+")";
+    ctx.lineWidth=2.5;
+    ctx.shadowColor="rgba(255,160,60,0.95)"; ctx.shadowBlur=16;
+    ctx.beginPath();
+    for(var cy2=0;cy2<=20;cy2++){
+      var yy=cy-heartW*0.34+(cy2/20)*heartW*0.74;
+      var xx=cx+Math.sin(cy2*2.7)*7*(cy2/20);
+      if(cy2===0)ctx.moveTo(xx,yy); else ctx.lineTo(xx,yy);
+    }
+    ctx.stroke(); ctx.shadowBlur=0;
   }
 
   // thin neon stroke tracing the infinity, so the symbol reads at a glance
   if(t>1.8){
-    var ia=Math.min(0.9,(t-1.8)*0.9)*(1+pulse*0.15);
+    var ia=Math.min(0.9,(t-1.8)*0.9)*(1+pulse*0.15)*(1-sp);
     var grad2=ctx.createLinearGradient(cx-heartW*0.4,cy,cx+heartW*0.4,cy);
     grad2.addColorStop(0,"rgba(255,170,80,"+ia+")");
     grad2.addColorStop(0.5,"rgba(255,244,220,"+ia+")");
@@ -209,6 +329,26 @@ function frame(now){
     ctx.shadowBlur=0;
   }
 
+  // after the split, the infinity becomes the thread linking the two hearts
+  if(sp>0.55){
+    var ta=(sp-0.55)/0.45*0.75;
+    var tgrad=ctx.createLinearGradient(cx-W*0.245,cy,cx+W*0.245,cy);
+    tgrad.addColorStop(0,"rgba(255,150,70,"+ta+")");
+    tgrad.addColorStop(0.5,"rgba(255,240,215,"+ta+")");
+    tgrad.addColorStop(1,"rgba(220,130,255,"+ta+")");
+    ctx.strokeStyle=tgrad;
+    ctx.lineWidth=2;
+    ctx.shadowColor="rgba(255,150,90,0.8)"; ctx.shadowBlur=10;
+    ctx.beginPath();
+    for(var tq=0;tq<=INF_PTS.length;tq++){
+      var tp=INF_PTS[tq%INF_PTS.length];
+      var tpx=cx+(tp[0]/0.80)*W*0.245+(dragOff[0].x+dragOff[1].x)/2*sp;
+      var tpy=H*0.39-(tp[1]-0.02)*heartW*0.30+(dragOff[0].y+dragOff[1].y)/2*sp;
+      if(tq===0)ctx.moveTo(tpx,tpy); else ctx.lineTo(tpx,tpy);
+    }
+    ctx.stroke(); ctx.shadowBlur=0;
+  }
+
   // two drawing sparks during outline phase
   if(t<2.3){
     for(var k=0;k<2;k++){
@@ -220,6 +360,85 @@ function frame(now){
       grad.addColorStop(1,"rgba(255,80,20,0)");
       ctx.fillStyle=grad;ctx.beginPath();ctx.arc(sx,sy,26,0,Math.PI*2);ctx.fill();
       if(Math.random()>0.4)spawnEmber(sx,sy,10);
+    }
+  }
+
+  // warm little hearts drifting up the whole time
+  if(t>3.5 && Math.random()>0.90){
+    floaters.push({x:W*(0.10+Math.random()*0.80),y:H*0.70,
+      vy:-22-Math.random()*26,vx:(Math.random()-0.5)*12,
+      life:0,max:3+Math.random()*1.8,s:10+Math.random()*13,
+      c:["255,90,90","255,120,200","190,110,255","255,170,80"][Math.floor(Math.random()*4)]});
+  }
+  floaters=floaters.filter(function(f){return f.life<f.max;});
+  for(var fi=0;fi<floaters.length;fi++){
+    var f=floaters[fi];f.life+=dt;f.x+=f.vx*dt+Math.sin(t*2+f.y*0.05)*10*dt;f.y+=f.vy*dt;
+    var fa=Math.sin(Math.PI*Math.min(1,f.life/f.max))*0.85;
+    ctx.font="bold "+f.s+"px ui-monospace,monospace";
+    ctx.fillStyle="rgba("+f.c+","+fa+")";
+    ctx.fillText("♥",f.x,f.y);
+  }
+
+  // gentle hint so she knows to touch
+  if(splitStart<0 && t>6.5){
+    var ha=0.45+0.35*Math.sin(t*2.4);
+    ctx.font="15px ui-monospace,Menlo,Consolas,monospace";
+    ctx.textAlign="center";
+    ctx.fillStyle="rgba(255,205,170,"+ha+")";
+    ctx.fillText("toca no coração ♥",W/2,H*0.685);
+  }else if(envStart>=0 && msgStart<0){
+    var ha2=0.55+0.35*Math.sin(t*2.4);
+    ctx.font="15px ui-monospace,monospace";
+    ctx.textAlign="center";
+    ctx.fillStyle="rgba(255,205,170,"+ha2+")";
+    ctx.fillText(Math.floor(t/3)%2?"toca na cartinha 💌":"arrasta os corações ♥",W/2,H*0.685);
+  }
+
+  // little envelope under the two hearts; tapping it opens the message
+  if(envStart>=0 && msgStart<0 && t-envStart>9)msgStart=t;
+  if(envStart>=0 && msgStart<0){
+    var ew=Math.min(W*0.34,150), eh=ew*0.62;
+    var ex=W/2, ey=H*0.595+Math.sin(t*2)*4;
+    var epulse=1+beat(t)*0.04;
+    ctx.save();
+    ctx.translate(ex,ey); ctx.scale(epulse,epulse);
+    ctx.strokeStyle="rgba(255,170,190,0.95)";
+    ctx.lineWidth=2;
+    ctx.shadowColor="rgba(255,110,160,0.8)"; ctx.shadowBlur=12;
+    ctx.strokeRect(-ew/2,-eh/2,ew,eh);
+    ctx.beginPath();
+    ctx.moveTo(-ew/2,-eh/2); ctx.lineTo(0,eh*0.12); ctx.lineTo(ew/2,-eh/2);
+    ctx.moveTo(-ew/2,eh/2); ctx.lineTo(-ew*0.12,0);
+    ctx.moveTo(ew/2,eh/2); ctx.lineTo(ew*0.12,0);
+    ctx.stroke();
+    ctx.shadowBlur=0;
+    ctx.font="bold "+(ew*0.20)+"px ui-monospace,monospace";
+    ctx.textAlign="center"; ctx.textBaseline="middle";
+    ctx.fillStyle="rgba(255,90,120,0.98)";
+    ctx.fillText("♥",0,eh*0.10);
+    ctx.restore();
+  }
+
+  // the message, typed out letter by letter after the envelope opens
+  if(msgStart>=0){
+    var lines=["Feliz Natal, minha princesa,","só tenho a agradecer a Deus","por esse Natal,","e pelo presente que me deu.","Te amo hoje e eternamente ❤️✨"];
+    var elapsed=t-msgStart;
+    var chars=Math.floor(elapsed*16);
+    var shown=0;
+    ctx.textAlign="center"; ctx.textBaseline="middle";
+    for(var li2=0;li2<lines.length;li2++){
+      var line=lines[li2];
+      var take=Math.max(0,Math.min(line.length,chars-shown));
+      shown+=line.length+4;
+      if(take<=0)continue;
+      var isLast=li2===lines.length-1;
+      ctx.font=(isLast||li2===2?"bold ":"")+(li2===0?20:16)+"px ui-monospace,Menlo,Consolas,monospace";
+      ctx.shadowColor="rgba(255,120,90,0.75)"; ctx.shadowBlur=10;
+      ctx.fillStyle=isLast?"rgba(255,170,190,0.98)":"rgba(255,232,214,0.97)";
+      var txt=line.slice(0,take);
+      if(take<line.length && Math.floor(t*2.4)%2)txt+="▌";
+      ctx.fillText(txt,W/2,H*(0.545+li2*0.040));
+      ctx.shadowBlur=0;
     }
   }
 
