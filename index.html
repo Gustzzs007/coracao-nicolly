@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Nicolly</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
+  #c{position:fixed;inset:0;width:100vw;height:100dvh;display:block;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function(){
+"use strict";
+var canvas=document.getElementById('c'), ctx=canvas.getContext('2d');
+var W=0,H=0,DPR=1,cells=[],nameCells=[],embers=[],bursts=[];
+var start=performance.now(), pausedAt=0, pauseTotal=0;
+
+// 5x7 pixel font for NICOLLY
+var FONT={
+ N:["10001","11001","10101","10011","10001","10001","10001"],
+ I:["01110","00100","00100","00100","00100","00100","01110"],
+ C:["01110","10001","10000","10000","10000","10001","01110"],
+ O:["01110","10001","10001","10001","10001","10001","01110"],
+ L:["10000","10000","10000","10000","10000","10000","11111"],
+ Y:["10001","10001","01010","00100","00100","00100","00100"]
+};
+var WORD="NICOLLY";
+var GLYPHS="@%#*+=~:.";
+
+function rand(seed){var x=Math.sin(seed*127.1+311.7)*43758.5453;return x-Math.floor(x);}
+
+function heartPoint(t){
+  var s=Math.sin(t);
+  return [16*s*s*s, 13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t)];
+}
+// normalized heart coords: x in [-1,1], y in about [-1.05,0.78] (y up)
+function insideHeart(x,y){
+  var X=x*1.12, Y=y*1.12+0.08;
+  var a=X*X+Y*Y-1;
+  return a*a*a - X*X*Y*Y*Y <= 0;
+}
+// Classic infinity (Bernoulli lemniscate), drawn as a thin stroke along
+// the parametric curve so the crossing in the middle reads clearly as ∞
+// instead of two round loops.
+var INF_PTS=[];
+for(var ip=0;ip<360;ip++){
+  var it=ip/360*Math.PI*2, is=Math.sin(it), ic=Math.cos(it), id=1+is*is;
+  INF_PTS.push([0.80*ic/id, 0.02+0.60*is*ic/id]);
+}
+function onInfinity(x,y){
+  var best=1e9;
+  for(var i=0;i<INF_PTS.length;i++){
+    var dx=x-INF_PTS[i][0], dy=y-INF_PTS[i][1], d=dx*dx+dy*dy;
+    if(d<best)best=d;
+  }
+  return best<0.028*0.028;
+}
+
+function build(){
+  cells=[];nameCells=[];
+  var heartW=Math.min(W*0.92, H*0.62);
+  var cell=Math.max(7, heartW/54);
+  var cols=Math.floor(heartW/cell), rows=Math.floor(heartW*0.92/cell);
+  var cx=W/2, cy=H*0.40;
+  for(var r=0;r<rows;r++){
+    for(var col=0;col<cols;col++){
+      var nx=(col/(cols-1))*2-1;              // -1..1
+      var ny=1-(r/(rows-1))*1.85;             // top ~1 .. bottom ~-0.85
+      if(!insideHeart(nx,ny)) continue;
+      var edge=!insideHeart(nx+2/cols,ny)||!insideHeart(nx-2/cols,ny)||
+               !insideHeart(nx,ny+2/rows)||!insideHeart(nx,ny-2/rows);
+      var seed=r*131+col*17;
+      var inf=onInfinity(nx,ny);
+      // reveal order: outline first (by angle), then fill from center out
+      var ang=Math.atan2(ny-0.05,nx); if(ang<0)ang+=Math.PI*2;
+      var dist=Math.sqrt(nx*nx+(ny-0.02)*(ny-0.02));
+      cells.push({
+        x:cx+nx*heartW/2, y:cy-ny*heartW/2, nx:nx, ny:ny,
+        edge:edge, inf:inf, seed:seed,
+        reveal: edge ? (ang/(Math.PI*2))*2.0 : 1.7+dist*1.9+rand(seed)*0.35,
+        glyph: inf ? (rand(seed)>0.4?"*":"+")
+                   : GLYPHS[Math.min(GLYPHS.length-1, Math.floor((edge?0:dist*3.2)+rand(seed)*2.4))],
+        size: cell*(inf?1.25:(edge?1.15:1.0))
+      });
+    }
+  }
+  // name cells
+  var units=WORD.length*6-1;
+  var unit=Math.min(W*0.90/units, H*0.028);
+  var nameW=units*unit, x0=(W-nameW)/2, y0=H*0.74;
+  for(var li=0;li<WORD.length;li++){
+    var rowsF=FONT[WORD[li]];
+    for(var fr=0;fr<7;fr++)for(var fc=0;fc<5;fc++){
+      if(rowsF[fr][fc]!=="1")continue;
+      nameCells.push({
+        x:x0+(li*6+fc)*unit+unit/2, y:y0+fr*unit+unit/2,
+        letter:li, col:fc, row:fr, unit:unit,
+        reveal:4.3+li*0.42+fc*0.05+fr*0.02,
+        glyph:GLYPHS[Math.floor(rand(li*57+fr*13+fc*7)*3)]
+      });
+    }
+  }
+}
+
+function resize(){
+  DPR=Math.min(window.devicePixelRatio||1,2);
+  W=window.innerWidth; H=window.innerHeight;
+  canvas.width=W*DPR; canvas.height=H*DPR;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  build();
+}
+window.addEventListener('resize',resize);
+resize();
+
+function colorFor(ny,seed,bright){
+  var t=Math.max(0,Math.min(1,(ny+0.85)/1.85)); // 0 bottom,1 top
+  var flick=0.85+0.3*Math.sin(performance.now()/90+seed);
+  var r,g,b;
+  if(t<0.5){r=200+110*t;g=18+90*t;b=28;}
+  else{r=255;g=63+150*(t-0.5)*2;b=28+170*(t-0.5)*2;}
+  var m=bright*flick;
+  return "rgb("+Math.min(255,r*m|0)+","+Math.min(255,g*m|0)+","+Math.min(255,b*m|0)+")";
+}
+
+function beat(t){
+  // 72 bpm -> period 0.8333s, double-thump envelope
+  var p=(t%(60/72))/(60/72);
+  return Math.exp(-Math.pow((p-0.08)/0.07,2))+0.55*Math.exp(-Math.pow((p-0.30)/0.06,2));
+}
+
+function spawnEmber(cx,cy,spread){
+  embers.push({x:cx+(Math.random()-0.5)*spread,y:cy+Math.random()*spread*0.4,
+    vx:(Math.random()-0.5)*14,vy:-22-Math.random()*38,life:0,max:2.2+Math.random()*2,
+    s:1+Math.random()*2.2});
+}
+
+canvas.addEventListener('pointerdown',function(e){
+  for(var i=0;i<26;i++){
+    var a=Math.random()*Math.PI*2, sp=40+Math.random()*150;
+    bursts.push({x:e.clientX,y:e.clientY,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp-30,
+      life:0,max:0.7+Math.random()*0.7,g:Math.random()>0.6?"♥":"*"});
+  }
+});
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden)pausedAt=performance.now();
+  else if(pausedAt){pauseTotal+=performance.now()-pausedAt;pausedAt=0;}
+});
+
+var last=performance.now();
+function frame(now){
+  var dt=Math.min(0.05,(now-last)/1000); last=now;
+  var t=(now-start-pauseTotal)/1000;
+  ctx.fillStyle="#000"; ctx.fillRect(0,0,W,H);
+
+  var heartW=Math.min(W*0.92,H*0.62), cx=W/2, cy=H*0.40;
+  var pulse=t>3.6?beat(t-3.6):0;
+  var scale=1+pulse*0.045;
+
+  // soft glow behind heart
+  if(t>1.6){
+    var glow=ctx.createRadialGradient(cx,cy,10,cx,cy,heartW*0.72);
+    var ga=Math.min(0.30,(t-1.6)*0.12)*(1+pulse*0.5);
+    glow.addColorStop(0,"rgba(255,60,20,"+ga+")");
+    glow.addColorStop(1,"rgba(255,60,20,0)");
+    ctx.fillStyle=glow; ctx.fillRect(0,0,W,H);
+  }
+
+  // ripple rings on the beat
+  if(t>3.6){
+    var p=((t-3.6)%(60/72))/(60/72);
+    ctx.strokeStyle="rgba(255,90,40,"+(0.20*(1-p))+")";
+    ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.arc(cx,cy,heartW*(0.42+p*0.30),0,Math.PI*2);ctx.stroke();
+  }
+
+  // heart cells
+  ctx.textAlign="center"; ctx.textBaseline="middle";
+  for(var i=0;i<cells.length;i++){
+    var c=cells[i];
+    if(t<c.reveal)continue;
+    var born=Math.min(1,(t-c.reveal)*5);
+    var x=cx+(c.x-cx)*scale, y=cy+(c.y-cy)*scale;
+    ctx.font="bold "+(c.size*scale)+"px ui-monospace,Menlo,Consolas,monospace";
+    ctx.fillStyle=c.inf?"rgba(255,236,200,"+(0.95*born)+")":colorFor(c.ny,c.seed,(c.edge?1.15:0.92)*born*(1+pulse*0.25));
+    ctx.fillText(c.glyph,x,y);
+  }
+
+  // thin neon stroke tracing the infinity, so the symbol reads at a glance
+  if(t>1.8){
+    var ia=Math.min(0.9,(t-1.8)*0.9)*(1+pulse*0.15);
+    var grad2=ctx.createLinearGradient(cx-heartW*0.4,cy,cx+heartW*0.4,cy);
+    grad2.addColorStop(0,"rgba(255,170,80,"+ia+")");
+    grad2.addColorStop(0.5,"rgba(255,244,220,"+ia+")");
+    grad2.addColorStop(1,"rgba(255,120,50,"+ia+")");
+    ctx.strokeStyle=grad2;
+    ctx.lineWidth=Math.max(2,heartW*0.007);
+    ctx.shadowColor="rgba(255,140,50,0.9)";
+    ctx.shadowBlur=12;
+    ctx.beginPath();
+    for(var q=0;q<=INF_PTS.length;q++){
+      var pt=INF_PTS[q%INF_PTS.length];
+      var px=cx+pt[0]*(heartW/2)*scale, py=cy-pt[1]*(heartW/2)*scale;
+      if(q===0)ctx.moveTo(px,py); else ctx.lineTo(px,py);
+    }
+    ctx.stroke();
+    ctx.shadowBlur=0;
+  }
+
+  // two drawing sparks during outline phase
+  if(t<2.3){
+    for(var k=0;k<2;k++){
+      var tt=(t/2.1)*Math.PI*2 + k*Math.PI;
+      var hp=heartPoint(tt);
+      var sx=cx+(hp[0]/17)*(heartW/2), sy=cy-(hp[1]/17)*(heartW/2)-heartW*0.02;
+      var grad=ctx.createRadialGradient(sx,sy,0,sx,sy,26);
+      grad.addColorStop(0,k?"rgba(255,170,60,0.95)":"rgba(255,255,255,0.95)");
+      grad.addColorStop(1,"rgba(255,80,20,0)");
+      ctx.fillStyle=grad;ctx.beginPath();ctx.arc(sx,sy,26,0,Math.PI*2);ctx.fill();
+      if(Math.random()>0.4)spawnEmber(sx,sy,10);
+    }
+  }
+
+  // embers
+  if(t>2&&Math.random()>0.55)spawnEmber(cx,cy+heartW*0.18,heartW*0.8);
+  embers=embers.filter(function(e){return e.life<e.max;});
+  for(var j=0;j<embers.length;j++){
+    var e=embers[j];e.life+=dt;e.x+=e.vx*dt+Math.sin((t+e.y)*2)*8*dt;e.y+=e.vy*dt;
+    var a=1-e.life/e.max;
+    ctx.fillStyle="rgba(255,"+(120+((a*100)|0))+",40,"+(a*0.85)+")";
+    ctx.beginPath();ctx.arc(e.x,e.y,e.s,0,Math.PI*2);ctx.fill();
+  }
+
+  // name, letter by letter, pulsing with the heart
+  var nameScale=1+pulse*0.03, nameCx=W/2, nameCy=H*0.74+H*0.028*3.5;
+  for(var n=0;n<nameCells.length;n++){
+    var nc=nameCells[n];
+    if(t<nc.reveal)continue;
+    var nb=Math.min(1,(t-nc.reveal)*6);
+    var nx2=nameCx+(nc.x-nameCx)*nameScale, ny2=nameCy+(nc.y-nameCy)*nameScale;
+    var frac=(nc.letter*6+nc.col)/(WORD.length*6-1);
+    ctx.font="bold "+(nc.unit*1.25*nameScale)+"px ui-monospace,Menlo,Consolas,monospace";
+    ctx.fillStyle="rgba(255,"+(70+((frac*130)|0))+","+(30+((frac*60)|0))+","+nb+")";
+    ctx.fillText(nc.glyph,nx2,ny2);
+  }
+
+  // touch bursts
+  bursts=bursts.filter(function(b){return b.life<b.max;});
+  for(var b2=0;b2<bursts.length;b2++){
+    var b=bursts[b2];b.life+=dt;b.x+=b.vx*dt;b.y+=b.vy*dt;b.vy+=130*dt;
+    ctx.font="bold 15px ui-monospace,monospace";
+    ctx.fillStyle="rgba(255,150,70,"+(1-b.life/b.max)+")";
+    ctx.fillText(b.g,b.x,b.y);
+  }
+
+  // discreet terminal HUD
+  var mm=String(Math.floor(t/60)).padStart(2,"0"), ss=String(Math.floor(t%60)).padStart(2,"0");
+  ctx.font="12px ui-monospace,Menlo,Consolas,monospace";
+  ctx.fillStyle="rgba(255,180,140,0.55)";
+  ctx.textAlign="left"; ctx.fillText(mm+":"+ss,16,26);
+  ctx.textAlign="right"; ctx.fillText("bpm 72",W-16,26);
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
